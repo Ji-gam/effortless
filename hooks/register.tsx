@@ -4444,14 +4444,17 @@ Saved to ${out}.md and .json` }
     const waiting = helper ? { description: e.description, type: e.subagentType, parentId: e.parentAgentId, effort: helper.effort } : null
     if (waiting) helperWaiting = [...helperWaiting, waiting].slice(-20)
     const result = await next(e)
-    if (waiting) helperWaiting = helperWaiting.filter(w => w !== waiting)
+    if (waiting) {
+      helperWaiting = helperWaiting.filter(w => w !== waiting)
+      // Set before anything is awaited: the helper's first request may already be on its way. turn.step pauses and caps.
+      if ('agentId' in result && result.agentId && !helperPicks.has(result.agentId)) helperPicks.set(result.agentId, waiting.effort)
+    }
     if (e.isTeammate || e.workflow || !('agentId' in result) || !result.agentId) return result
     const id = result.agentId
     const now = await $.clock.now()
     const rec: AgentRec = { id, type: e.fork ? 'fork' : e.subagentType, task: e.description, state: 'running', startedAt: now, model: result.model }
     if (helper && result.model && !(await shouldPause($, result.model))) {
       const effort = capAutoEffort(helper.effort, result.model)
-      helperPicks.set(id, effort)
       rec.effort = EFFORT_LABELS[effort]
       rec.why = helper.why
       await update($, saved, old => {
