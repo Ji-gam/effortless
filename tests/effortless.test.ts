@@ -1,7 +1,7 @@
 import { describe, expect, mock, test as baseTest } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
-import { helperFloor, namedEffort, hotVisible, looksLikeRedo, REDO_STAY_PROMPTS, routeWorth, syncPlan, tipped, bounded, handoffEvidence, parseHandoffAnswer, withJevKey, parseVerdict, capped, resetLabel, HANDOFF_PROMPT, handoffMessage, withAttachments, endsOnQuestion, keepsEffort, benchGrade, benchReport, judgeFailure, contextFrom, readConfig, asSpent, cacheColor, cacheLabel, cacheClock, cacheSafe, cacheTtlOf, mostlyCached, isFollowUp, parseJevAnswer, parseJevKey, savedText, forkOutcome, setupNext, setupBack, setupCounter, dashboardLines, flashColor, handoffGlowStep, weighted, handoffLook, isNewer, latestRelease, updateSnoozed, updateFailure, claudeCandidates, noClaudeHint, compactTranscript, judgeGlowSvg, judgeGlowAt, judgeBrightnessAt, JUDGE_RISE_MS, JUDGE_FADE_MS, JUDGE_STEP_MS, JUDGE_PIECE_MS } from '../hooks/register'
+import { helperFloor, namedEffort, hotVisible, looksLikeRedo, REDO_STAY_PROMPTS, routeWorth, syncPlan, tipped, bounded, handoffEvidence, parseHandoffAnswer, withJevKey, parseVerdict, capped, resetLabel, HANDOFF_PROMPT, handoffMessage, withAttachments, endsOnQuestion, keepsEffort, benchGrade, benchReport, judgeFailure, contextFrom, readConfig, asSpent, cacheColor, cacheLabel, cacheClock, cacheSafe, takesEffort, marketplaceName, cacheTtlOf, mostlyCached, isFollowUp, parseJevAnswer, parseJevKey, savedText, forkOutcome, setupNext, setupBack, setupCounter, dashboardLines, flashColor, handoffGlowStep, weighted, handoffLook, isNewer, latestRelease, updateSnoozed, updateFailure, claudeCandidates, noClaudeHint, compactTranscript, judgeGlowSvg, judgeGlowAt, judgeBrightnessAt, JUDGE_RISE_MS, JUDGE_FADE_MS, JUDGE_STEP_MS, JUDGE_PIECE_MS } from '../hooks/register'
 import { ART_COLUMNS, artFrame, artPixel, MOVING } from '../hooks/art'
 import { isLight, lightHex, lightProps, setLight, setTheme, themedEls, themedSvg, tint, tintHex } from '../hooks/theme'
 import { importsOf, moduleLinks, moduleOf, relPath, withTouch } from '../hooks/agents'
@@ -80,8 +80,8 @@ function recordSteps(on: On) {
 }
 
 /** One main-loop request, the engine sending `effort` as its own setting (high unless /effort set another). */
-async function step($: Engine, effort: 'low' | 'medium' | 'high' | 'xhigh' | 'max' = 'high') {
-  const stream = $.turn.step({ turnId: 't1', index: 0, model: 'claude-opus-5-5', effort, messageCount: 1 })
+async function step($: Engine, effort: 'low' | 'medium' | 'high' | 'xhigh' | 'max' = 'high', model = 'claude-opus-5-5') {
+  const stream = $.turn.step({ turnId: 't1', index: 0, model, effort, messageCount: 1 })
   for await (const _ of stream) {
     // drain
   }
@@ -519,20 +519,40 @@ describe('footer text', () => {
     await footer.unmount()
   })
 
-  test('on Haiku there is no effort to name', async ($, on) => {
+  test('Haiku 5.5 applies and shows the effort picked by Auto', async ($, on) => {
     engine(on, {}, 'claude-haiku-5-5')
-    judgeSays(on, '{"model":"haiku","effort":"low","why":"simple"}')
+    const asked = judgeSays(on, '{"model":"haiku","effort":"low","why":"simple"}')
+    const sent = recordSteps(on)
+    mock.clock(on)
+    const footer = await $.ui.mount(FOOTER)
+    await $.prompt.submit({ text: 'what does this word mean', wait: false, origin: { kind: 'composer' } })
+    await step($, 'medium', 'claude-haiku-5-5')
+    expect(asked).toHaveLength(1)
+    expect(sent).toEqual([{ model: 'claude-haiku-5-5', effort: 'low' }])
+    expect(await drawn(footer)).toContain('Low')
+    await footer.unmount()
+  })
+
+  test('switching from Haiku 5.5 to 4.5 stops applying and displaying effort', { options: { pauseUnsafe: 'off' } }, async ($, on) => {
+    engine(on, {}, 'claude-haiku-5-5')
+    const asked = judgeSays(on, '{"model":"haiku","effort":"low","why":"simple"}')
+    const sent = recordSteps(on)
     mock.clock(on)
     on('classic.PostModelSwitch', () => ({}) as never)
     const footer = await $.ui.mount(FOOTER)
+    await $.prompt.submit({ text: 'what does this word mean', wait: false, origin: { kind: 'composer' } })
     await $.classic.PostModelSwitch({
-      from_model: 'claude-opus-5-5',
-      to_model: 'claude-haiku-5-5',
+      from_model: 'claude-haiku-5-5',
+      to_model: 'claude-haiku-4-5-20251001',
       requested_model: 'haiku',
       source: 'picker',
       context_tokens: 0,
     } as never)
-    await $.prompt.submit({ text: 'hej', wait: false, origin: { kind: 'composer' } })
+    for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'claude-haiku-4-5-20251001', messageCount: 1 })) {
+      // drain
+    }
+    expect(asked).toHaveLength(1)
+    expect(sent).toEqual([{ model: 'claude-haiku-4-5-20251001', effort: undefined }])
     expect(await drawn(footer)).not.toContain('Low')
     await footer.unmount()
   })
@@ -662,12 +682,31 @@ describe('footer text', () => {
 })
 
 describe('helpers', () => {
-  test('cacheSafe: effort may change on Opus 5.5 and Sonnet 5.5 only', () => {
-    expect(cacheSafe('claude-opus-5-5')).toBe(true)
-    expect(cacheSafe('claude-sonnet-5-5[1m]')).toBe(true)
-    expect(cacheSafe('claude-fable-5-1')).toBe(false)
-    expect(cacheSafe('claude-opus-4-8')).toBe(false)
-    expect(cacheSafe('claude-opus-5')).toBe(false)
+  test('cache safety and effort support follow the model family and version', () => {
+    const cases = [
+      ['claude-opus-5-5', true, true],
+      ['claude-opus-5-6[1m]', true, true],
+      ['claude-sonnet-5-5', true, true],
+      ['claude-sonnet-5-6', true, true],
+      ['claude-fable-5-1', true, true],
+      ['claude-fable-5-2', true, true],
+      ['claude-fable-5', false, true],
+      ['claude-opus-5', false, true],
+      ['claude-opus-4-8', false, true],
+      ['claude-opus-4-5-20251101', false, true],
+      ['claude-opus-4-20250514', false, false],
+      ['claude-sonnet-4-6', false, true],
+      ['claude-sonnet-4-5', false, false],
+      ['claude-haiku-4-5', false, false],
+      ['claude-haiku-5-5-20261001', true, true],
+      ['us.anthropic.claude-opus-5-6-v1:0', true, true],
+      ['claude-sonnet-5-6@20261221', true, true],
+      ['unknown-opus-5-5', false, false],
+      ['claude-opus-5-5-other', false, false],
+    ] as const
+    for (const [id, safe, effort] of cases) {
+      expect([id, cacheSafe(id), takesEffort(id)]).toEqual([id, safe, effort])
+    }
   })
 
   test('parseJevKey reads the key line, quoted or not, and nothing else', () => {
@@ -934,8 +973,49 @@ describe('cache countdown', () => {
 })
 
 describe('cache guard', () => {
-  test('on Fable Auto neither judges nor changes the effort, and the footer says Paused', async ($, on) => {
-    engine(on, {}, 'claude-fable-5-1')
+  for (const [flag, paused] of [['1', true], ['', false], ['0', false], ['false', false]] as const) {
+    test(`experimental betas flag "${flag}" ${paused ? 'pauses' : 'allows'} Auto`, async ($, on) => {
+      engine(on, { CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: flag })
+      const asked = judgeSays(on, '{"model":"opus","effort":"low","why":"simple"}')
+      const sent = recordSteps(on)
+      await $.prompt.submit({ text: 'what does this word mean', wait: false, origin: { kind: 'composer' } })
+      await step($, 'medium')
+      expect(asked).toHaveLength(paused ? 0 : 1)
+      expect(sent.map(request => request.effort)).toEqual([paused ? 'medium' : 'low'])
+    })
+  }
+
+  for (const [provider, release, expected] of [
+    ['BEDROCK', '2.1.346', 'medium'],
+    ['BEDROCK', '2.1.347', 'low'],
+    ['VERTEX', '2.1.358', 'low'],
+    ['VERTEX', undefined, 'medium'],
+  ] as const) {
+    test(`cloud guard on ${provider} with ${release ?? 'unknown version'}`, async ($, on) => {
+      engine(on, { [`CLAUDE_CODE_USE_${provider}`]: '1' })
+      on('session.version', () => release ? { value: { version: release, base: release } } : { deny: 'Version unavailable' })
+      const asked = judgeSays(on, '{"model":"opus","effort":"low","why":"simple"}')
+      const sent = recordSteps(on)
+      await $.prompt.submit({ text: 'what does this word mean', wait: false, origin: { kind: 'composer' } })
+      await step($, 'medium')
+      expect(asked).toHaveLength(expected === 'low' ? 1 : 0)
+      expect(sent.map(request => request.effort)).toEqual([expected])
+    })
+  }
+
+  test('Pause unsafe Auto off bypasses the guards and caps cache-unsafe picks at high', { options: { pauseUnsafe: 'off', effortFloor: 'max' } }, async ($, on) => {
+    const model = 'claude-opus-4-8'
+    engine(on, { CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: '1', CLAUDE_CODE_USE_BEDROCK: '1' }, model)
+    const asked = judgeSays(on, '{"model":"opus","effort":"max","why":"hard"}')
+    const sent = recordSteps(on)
+    await $.prompt.submit({ text: 'debug this race condition', wait: false, origin: { kind: 'composer' } })
+    await step($, 'medium', model)
+    expect(asked).toHaveLength(1)
+    expect(sent).toEqual([{ model, effort: 'high' }])
+  })
+
+  test('on Fable 5 Auto neither judges nor changes the effort, and the footer says Paused', async ($, on) => {
+    engine(on, {}, 'claude-fable-5')
     const asked = judgeSays(on, '{"model":"opus","effort":"low","why":"x"}')
     const sent: unknown[] = []
     on('turn.step', async function* (_$, e) {
@@ -944,7 +1024,7 @@ describe('cache guard', () => {
     })
     const footer = await $.ui.mount(FOOTER)
     await $.prompt.submit({ text: 'hard task', wait: false, origin: { kind: 'composer' } })
-    const stream = $.turn.step({ turnId: 't1', index: 0, model: 'claude-fable-5-1', effort: 'xhigh', messageCount: 1 })
+    const stream = $.turn.step({ turnId: 't1', index: 0, model: 'claude-fable-5', effort: 'xhigh', messageCount: 1 })
     for await (const _ of stream) {
       // drain
     }
@@ -954,7 +1034,7 @@ describe('cache guard', () => {
     await footer.unmount()
   })
 
-  test('a pick made on Opus 5.5 is not applied to a Fable request', async ($, on) => {
+  test('a pick made on Opus 5.5 is not applied to a Fable 5 request', async ($, on) => {
     engine(on)
     judgeSays(on, '{"model":"opus","effort":"low","why":"x"}')
     const sent: unknown[] = []
@@ -963,7 +1043,7 @@ describe('cache guard', () => {
       return { turnId: e.turnId, index: 0, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
     })
     await $.prompt.submit({ text: 'hej', wait: false, origin: { kind: 'composer' } })
-    for (const model of ['claude-opus-5-5', 'claude-fable-5-1']) {
+    for (const model of ['claude-opus-5-5', 'claude-fable-5']) {
       const stream = $.turn.step({ turnId: 't1', index: 0, model, effort: 'xhigh', messageCount: 1 })
       for await (const _ of stream) {
         // drain
@@ -1146,6 +1226,7 @@ describe('judge choice (plugin settings)', () => {
       bias: 0,
       floor: 'low',
       ceiling: 'max',
+      pauseUnsafe: 'on',
       hide: ['reason'],
       swampAt: 70,
       layout: 'default',
@@ -1156,6 +1237,7 @@ describe('judge choice (plugin settings)', () => {
       theme: 'violet',
       appearance: 'auto',
     })
+    expect(readConfig({ pauseUnsafe: ' off ' }).pauseUnsafe).toBe('off')
     expect(readConfig({ swampAt: '20' })).toMatchObject({ swampAt: 20 })
     expect(readConfig({ swampAt: '33' }).swampAt).toBe(70)
     expect(readConfig({ handoffSkill: '/session-handoff', handoffAfter: 'confirm' })).toMatchObject({
@@ -2681,7 +2763,7 @@ describe('terminal bands', () => {
     expect(text).not.toMatch(/"key":"settings-(title|actions)"[^}]*"position":"absolute"/)
     expect(text).not.toContain('"href"')
     await panel.press({ key: 'settings-bug' })
-    expect(copied[0]).toContain('heycubit.github.io/effortless/report/')
+    expect(copied[0]).toBe('https://github.com/Ji-gam/effortless')
     await panel.press({ key: 'settings-card-effort' })
     expect(await drawn(panel)).toContain('Helpers')
     expect(await drawn(panel)).not.toContain(' '.repeat(40))
@@ -2743,16 +2825,16 @@ describe('dashboard', () => {
     // An hour and more on, the Opus cache is cold too: staying would write it all again, so Sonnet is worth it now.
     await mocked.advance(61 * 60_000)
     await ask('{"model":"sonnet","effort":"low","why":"small fix"}', 'add a log line here')
-    expect(sent.at(-1)).toBe('claude-sonnet-5-5')
+    expect(sent.at(-1)).toBe('claude-sonnet-5-6')
     // Opus warm again, Sonnet warm from the last reply: the switch reads a warm cache and goes ahead.
     await ask('{"model":"opus","effort":"high","why":"hard"}', 'debug the race in the queue')
     expect(sent.at(-1)).toBe('claude-opus-5-5')
     await ask('{"model":"sonnet","effort":"low","why":"small fix"}', 'fix the typo in the log line')
-    expect(sent.at(-1)).toBe('claude-sonnet-5-5')
+    expect(sent.at(-1)).toBe('claude-sonnet-5-6')
     // Twenty minutes on, a routed reply from the warm Sonnet must not restart the chat's countdown: Opus is still 40 min out.
     await mocked.advance(20 * 60_000)
     await ask('{"model":"sonnet","effort":"low","why":"small fix"}', 'fix another typo in the log line')
-    expect(sent.at(-1)).toBe('claude-sonnet-5-5')
+    expect(sent.at(-1)).toBe('claude-sonnet-5-6')
     expect(await cacheLine()).toContain('40 min left')
   })
 
@@ -3355,6 +3437,12 @@ describe('a message typed while a turn runs', () => {
 
 describe('updates', () => {
   const DESK = { options: { layout: 'default' } } as never
+  test('the install path selects the marketplace on both channels', () => {
+    expect(marketplaceName('/h/.claude/plugins/cache/effortless-jigam/effortless/1.73.0')).toBe('effortless-jigam')
+    expect(marketplaceName('C:\\x\\plugins\\cache\\effortless-dev\\effortless\\1.73.0')).toBe('effortless-dev')
+    expect(marketplaceName('/h/fork')).toBe('effortless-jigam')
+  })
+
   /** A session with `installed` on disk and `latest` on main; records what the mod runs. */
   function world(on: On, v: { installed: string; latest: string; fails?: string; git?: string; installPath?: string; noCli?: (bin: string) => boolean; env?: Record<string, string> }) {
     engine(on, v.env)
@@ -3362,11 +3450,13 @@ describe('updates', () => {
     on('session.start', (_$, e) => ({ cwd: e.cwd }) as never)
     on('fs.read', (_$, e) => {
       if (String(e.path).replaceAll('\\', '/').endsWith('.claude-plugin/plugin.json')) return { value: JSON.stringify({ version: v.installed }) } as never
-      if (v.installPath && String(e.path).replaceAll('\\', '/').endsWith('installed_plugins.json')) return { value: JSON.stringify({ plugins: { 'effortless@effortless': [{ installPath: v.installPath }] } }) } as never
-      if (String(e.path).replaceAll('\\', '/').endsWith('marketplaces/effortless/public.json')) return { value: JSON.stringify([{ version: v.latest, note: 'Quick and Full as one switch.' }]) } as never
+      if (v.installPath && String(e.path).replaceAll('\\', '/').endsWith('installed_plugins.json')) return { value: JSON.stringify({ plugins: { 'effortless@effortless-jigam': [{ installPath: v.installPath }] } }) } as never
+      if (String(e.path).replaceAll('\\', '/').endsWith('marketplaces/effortless-jigam/public.json')) return { value: JSON.stringify([{ version: v.latest, note: 'Quick and Full as one switch.' }]) } as never
       return { value: '' } as never
     })
+    const fetched: string[] = []
     on('http.fetch', (_$, e) => {
+      fetched.push(String(e.url))
       if (String(e.url).includes('public.json'))
         return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify([{ version: v.latest, date: '2026-10-07', note: 'Quick and Full as one switch.' }]) } } as never
       return { value: { status: 404, ok: false, headers: {}, text: '' } } as never
@@ -3375,10 +3465,11 @@ describe('updates', () => {
     const envs: (Record<string, string> | undefined)[] = []
     on('process.run', (_$, e) => {
       // No claude where the app looks: the engine refuses to start it, as it does for a desktop-only user.
+      if (v.git && e.argv.includes('rev-parse')) return { value: { exitCode: 1, stdout: '', stderr: 'not a git directory' } } as never
       if (v.noCli?.(e.argv[0])) return { deny: `$.process.run(${e.argv[0]}) failed to start: ENOENT: Command '${e.argv[0]}' not found or is in an unsafe location (current directory)` } as never
       ran.push(e.argv.join(' '))
       envs.push(e.init?.env)
-      // git show answers with public.json as it is on stable, when the test gives one.
+      // git show answers with public.json as it is on main, when the test gives one.
       const stdout = e.argv[0] === 'git' && e.argv.includes('show') ? (v.git ?? '') : ''
       return { value: v.fails ? { exitCode: 1, stdout: '', stderr: v.fails } : { exitCode: 0, stdout, stderr: '' } } as never
     })
@@ -3394,7 +3485,7 @@ describe('updates', () => {
       copied.push((e as { text: string }).text)
       return { value: { isCopied: true as const } } as never
     })
-    return { clock, ran, envs, commands, commandArgs, copied }
+    return { clock, ran, envs, commands, commandArgs, copied, fetched }
   }
   const settle = () => new Promise(resolve => setTimeout(resolve, 30))
   /** Through the setup guide a first session opens, which takes the band before any card. */
@@ -3465,7 +3556,8 @@ describe('updates', () => {
     await again.press({ key: 'settings-check-update' })
     await settle()
     expect((await again.find({ key: 'settings-update' }))?.text).toContain('Update to 1.0.2')
-    expect(w.ran.some(r => r.includes('fetch -q --depth 1 --filter=blob:none origin stable'))).toBe(true)
+    expect(w.ran.some(r => r.endsWith('remote add origin https://github.com/Ji-gam/effortless.git'))).toBe(true)
+    expect(w.ran.some(r => r.includes('effortless-jigam-release-check fetch -q --depth 1 --filter=blob:none origin main'))).toBe(true)
   })
 
   test('Check for updates looks again while an earlier Updated card is still up', DESK, async ($, on) => {
@@ -3576,7 +3668,7 @@ describe('updates', () => {
     w.ran.length = 0
     await ui.press({ key: 'update-go' })
     await settle()
-    expect(w.ran).toEqual(['claude plugin marketplace update effortless', 'claude plugin update effortless@effortless'])
+    expect(w.ran).toEqual(['claude plugin marketplace update effortless-jigam', 'claude plugin update effortless@effortless-jigam'])
     expect(w.commands).toContain('/reload-plugins')
     // Forced: a plain reload holds the new version back to keep the cache, and the old code would go on running.
     expect(w.commandArgs).toContain('/reload-plugins --force')
@@ -3587,12 +3679,12 @@ describe('updates', () => {
     await settle()
     const text = await drawn(ui)
     expect(text).toContain('Updated to 1.0.1')
-    expect(text).toContain('/whats-new/')
+    expect(text).toContain('https://github.com/Ji-gam/effortless')
     expect(text).toContain('Star on GitHub')
     await ui.press({ key: 'update-share-go' })
     await settle()
-    expect(w.copied).toEqual(['https://heycubit.github.io/effortless/'])
-    expect(text).toContain('github.com/HeyCubit/effortless')
+    expect(w.copied).toEqual(['https://github.com/Ji-gam/effortless'])
+    expect(text).toContain('github.com/Ji-gam/effortless')
     await ui.unmount()
   })
 
@@ -3625,7 +3717,7 @@ describe('updates', () => {
     expect(await drawn(ui)).toContain('Press again to uninstall')
     await ui.press({ key: 'settings-uninstall' })
     await settle()
-    expect(w.ran).toEqual(['claude plugin uninstall effortless@effortless'])
+    expect(w.ran).toEqual(['claude plugin uninstall effortless@effortless-jigam'])
     expect(w.commands).toContain('/reload-plugins')
     await ui.unmount()
   })
@@ -3647,7 +3739,7 @@ describe('updates', () => {
 
   test('a failed clone names git\'s own reason, not the tail of a wrapped sentence', () => {
     const ssh = [
-      '✘ Failed to install plugin "effortless@effortless": Failed to clone repository: Cloning into \'C:\\x\\temp_github_1\'...',
+      '✘ Failed to install plugin "effortless@effortless-jigam": Failed to clone repository: Cloning into \'C:\\x\\temp_github_1\'...',
       'git@github.com: Permission denied (publickey).',
       'fatal: Could not read from remote repository.',
       '',
@@ -3678,7 +3770,7 @@ describe('updates', () => {
     await pastSetup(ui)
     await ui.press({ key: 'update-go' })
     await settle()
-    expect(w.ran.filter(r => r.includes('plugin update effortless@'))).toEqual(['C:/Users/friend/.local/bin/claude.exe plugin update effortless@effortless'])
+    expect(w.ran.filter(r => r.includes('plugin update effortless@'))).toEqual(['C:/Users/friend/.local/bin/claude.exe plugin update effortless@effortless-jigam'])
     expect(await drawn(ui)).toContain('Updated to 1.0.1')
     await ui.unmount()
   })
@@ -3710,9 +3802,10 @@ describe('updates', () => {
     await pastSetup(ui)
     await ui.press({ key: 'update-go' })
     await settle()
+    expect(w.fetched).toContainEqual(expect.stringMatching(/^https:\/\/api\.github\.com\/repos\/Ji-gam\/effortless\/contents\/public\.json\?ref=main&t=\d+$/))
     const steps = w.ran.map((r, i) => [r, w.envs[i]] as const).filter(([r]) => r.startsWith('claude plugin'))
-    expect(steps.slice(-2).map(([r]) => r)).toEqual(['claude plugin marketplace update effortless', 'claude plugin update effortless@effortless'])
-    for (const [, env] of steps) expect(env).toMatchObject({ GIT_CONFIG_KEY_0: 'url.https://github.com/HeyCubit/.insteadOf', GIT_CONFIG_VALUE_0: 'git@github.com:HeyCubit/' })
+    expect(steps.slice(-2).map(([r]) => r)).toEqual(['claude plugin marketplace update effortless-jigam', 'claude plugin update effortless@effortless-jigam'])
+    for (const [, env] of steps) expect(env).toMatchObject({ GIT_CONFIG_KEY_0: 'url.https://github.com/Ji-gam/.insteadOf', GIT_CONFIG_VALUE_0: 'git@github.com:Ji-gam/' })
     await ui.unmount()
   })
 

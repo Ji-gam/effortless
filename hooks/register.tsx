@@ -11,18 +11,29 @@ import { PILL_H, stepsFromTodos, thinkingSvg, THINK_W, withTaskCreated, withTask
 // The ladders the two sliders walk, cheapest first.
 export const MODELS: { key: ModelKey; label: string; long: string; id: string }[] = [
   { key: 'haiku', label: 'Haiku', long: 'Haiku 5.5', id: 'claude-haiku-5-5' },
-  { key: 'sonnet', label: 'Sonnet', long: 'Sonnet 5.5', id: 'claude-sonnet-5-5' },
-  { key: 'opus', label: 'Opus', long: 'Opus 5.5', id: 'claude-opus-5-5' },
-  { key: 'fable', label: 'Fable', long: 'Fable 5.1', id: 'claude-fable-5-1' },
+  { key: 'sonnet', label: 'Sonnet', long: 'Sonnet 5.6', id: 'claude-sonnet-5-6' },
+  { key: 'opus', label: 'Opus', long: 'Opus 5.6', id: 'claude-opus-5-6' },
+  { key: 'fable', label: 'Fable', long: 'Fable 5.2', id: 'claude-fable-5-2' },
 ]
 export const EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
 // What one token costs relative to an uncached input token, the same ratios on every Claude model. Measured over
 // 80k requests of real Claude Code use, cache reads are about 76% of a session's cost, cache writes 16% and output 8%: effort
 // mostly changes how many tool calls a prompt makes, not what one answer writes, so all four are counted.
 const WEIGHT = { input: 1, write: 1.25, read: 0.1, out: 5 }
-// Changing effort between two requests keeps the prompt cache on these models only. On Fable 5.1 and older Opus
-// the next request rewrote 56-100% of the cache (measured), which costs more than any effort can save.
-export const cacheSafe = (modelId: string) => /(opus|sonnet)-5-5/.test(modelId)
+const CACHE_SAFE_MIN = { fable: [5, 1], opus: [5, 5], sonnet: [5, 5], haiku: [5, 5] } as const
+const EFFORT_MIN = { fable: [5, 0], opus: [4, 5], sonnet: [4, 6], haiku: [5, 5] } as const
+
+function atLeastModel(modelId: string, minimum: Record<ModelKey, readonly [number, number]>): boolean {
+  // A date suffix is separate from the minor version, which may be omitted.
+  const match = /^(?:(?:[a-z][a-z0-9-]*\.)?anthropic\.)?claude-(fable|opus|sonnet|haiku)-(\d+)(?:-(\d{1,2}))?(?:[-@]\d{8})?(?:-v\d+:\d+)?(?:\[\d+[km]\])?$/.exec(modelId)
+  if (!match) return false
+  const [, family, major, minor = '0'] = match
+  const [minMajor, minMinor] = minimum[family as ModelKey]
+  return Number(major) > minMajor || (Number(major) === minMajor && Number(minor) >= minMinor)
+}
+
+export const cacheSafe = (modelId: string) => atLeastModel(modelId, CACHE_SAFE_MIN)
+export const takesEffort = (modelId: string) => atLeastModel(modelId, EFFORT_MIN)
 // The accent the effort in the footer is written in: the brand violet, or Claude orange when the theme says so.
 let ACCENT = accent()
 /** Takes the theme the settings name; the accent and every drawing follow it. */
@@ -111,7 +122,8 @@ const model = atom({ plugin: 'effortless', key: 'model' } as const, null)
 const switched = atom({ plugin: 'effortless', key: 'switched' } as const, null)
 // What the prompts Auto steered cost this session, measured, and what judging them took.
 const saved = atom({ plugin: 'effortless', key: 'saved' } as const, EMPTY_SPENT)
-// True while the session runs a model where Auto must not change effort (see cacheSafe).
+const modelIdNow = atom({ plugin: 'effortless', key: 'modelIdNow' } as const, null)
+// True while the safety checks pause Auto for the session model.
 const paused = atom({ plugin: 'effortless', key: 'paused' } as const, false)
 // How long the main conversation's prompt cache stays warm, in whole minutes left: null before the first response,
 // 0 once it has gone cold. Updated only when the minute changes, so the footer redraws once a minute at most.
@@ -357,7 +369,7 @@ Models, cheapest first:
 
 Effort: low for quick answers, medium for normal work, high for hard problems, xhigh or max only for very hard ones.
 
-Effort is relative to the model in use ("Current" names it): a stronger model needs less effort for the same job. Opus at medium does about what Sonnet does at high, and Fable is stronger again. So for one and the same task pick one step lower on Opus than on Sonnet, and lower still on Fable; on Sonnet, go one step higher for hard work than you would on Opus.
+Effort is relative to the model in use ("Current" names it): a stronger model needs less effort for the same job. Opus at medium does about what Sonnet does at high, and Fable is stronger again. So for one and the same task pick one step lower on Opus than on Sonnet, and lower still on Fable; on Sonnet, go one step higher for hard work than you would on Opus. Haiku is the weakest model, so pick one step higher than on Sonnet for the same work, except short answers needing no tools are low.
 
 Judge the SCOPE and the amount of work, not whether it is code. A short message can ask for a lot: "go through my whole drive and clean it up", "review the entire repo", "migrate everything" are big, multi-step, tool-heavy jobs where mistakes are costly: never low, usually high. Low is only for answers that need no tools and no planning.
 
@@ -436,6 +448,7 @@ const JEV_TASK =
   'amount of work, not whether it is code: "go through my whole drive and clean it up" is a big tool-heavy job. ' +
   'Effort is relative to current_model: a stronger model needs less for the same job. Opus at medium does about what ' +
   'Sonnet does at high, so for one task pick one step lower on Opus than on Sonnet. ' +
+  'Haiku is the weakest model, so pick one step higher than on Sonnet for the same work, except short answers needing no tools are low. ' +
   'A short follow-up ("yes", "go", "ok", in any language) keeps the current effort. When the message answers a ' +
   "question in the assistant's last reply (picks an option), judge only the work that answer starts, not its length and " +
   'not the work before the question: yes/no to one small action, or picking a value for one setting (a log level, a colour), is low; picking which way to build something starts that build, so judge the build; ' +
@@ -604,6 +617,7 @@ export type JudgeConfig = {
   floor: Effort
   /** Auto never goes above this effort. */
   ceiling: Effort
+  pauseUnsafe: 'on' | 'off'
   /** What the person switched off: the footer's handoff button and any of the alert bands. */
   hide: Hideable[]
   /** The swamp band shows once the context fills this share of the window, in percent. */
@@ -642,6 +656,7 @@ let config: JudgeConfig = {
   bias: 0,
   floor: 'low',
   ceiling: 'max',
+  pauseUnsafe: 'on',
   hide: ['reason'],
   swampAt: 70,
   layout: 'default',
@@ -666,6 +681,7 @@ export function readConfig(options: unknown): JudgeConfig {
     bias: Math.max(-2, Math.min(2, Math.round(Number(str(o.effortBias)) || 0))),
     floor: EFFORTS.includes(str(o.effortFloor) as Effort) ? (str(o.effortFloor) as Effort) : 'low',
     ceiling: EFFORTS.includes(str(o.effortCeiling) as Effort) ? (str(o.effortCeiling) as Effort) : 'max',
+    pauseUnsafe: str(o.pauseUnsafe) === 'off' ? 'off' : 'on',
     swampAt: SWAMP_STEPS.includes(Number(str(o.swampAt)) as (typeof SWAMP_STEPS)[number]) ? Number(str(o.swampAt)) : 70,
     layout: str(o.layout) === 'minimal' ? 'minimal' : 'default',
     compactWith: str(o.compactWith) === 'session' ? 'session' : 'haiku',
@@ -1006,18 +1022,20 @@ function keyOf(id: string): ModelKey | undefined {
 
 /** Records the model the session now runs; the pick follows it, so the band never shows a stale one. */
 async function modelIs($: EngineInterface, id: string) {
-  const pause = !cacheSafe(id) && keyOf(id) !== 'haiku'
+  const pause = await shouldPause($, id)
   if (pause !== (await read($, paused))) await update($, paused, () => pause)
+  if (id === (await read($, modelIdNow))) return pause
+  await update($, modelIdNow, () => id)
   const key = keyOf(id)
-  if (!key || key === (await read($, model))) return
-  await update($, model, () => key)
+  await update($, model, () => key ?? null)
   // The engine's effort can differ per model, so a change across a switch is not the person's doing;
   // and a model turned down earlier may be suggested again.
   engineEffort = undefined
   declined = null
   const current = await read($, pick)
-  if (current && current.model !== key) await choose($, { ...current, model: key })
+  if (key && current && current.model !== key) await choose($, { ...current, model: key })
   if ((await read($, suggestion)) === key) await update($, suggestion, () => null)
+  return pause
 }
 
 async function sessionModel($: EngineInterface): Promise<ModelKey> {
@@ -1040,6 +1058,9 @@ let askJevUrl: EnvAsk
 let askJevKey: EnvAsk
 let askUserProfile: EnvAsk
 let askHome: EnvAsk
+let askDisableBetas: EnvAsk
+let askBedrock: EnvAsk
+let askVertex: EnvAsk
 const envLog = ($: EngineInterface) => (askLog = askLog ?? $.env.get('EFFORTLESS_LOG'))
 const envTemp = ($: EngineInterface) => (askTemp = askTemp ?? $.env.get('TEMP'))
 const envTmpdir = ($: EngineInterface) => (askTmpdir = askTmpdir ?? $.env.get('TMPDIR'))
@@ -1048,6 +1069,35 @@ const envJevUrl = ($: EngineInterface) => (askJevUrl = askJevUrl ?? $.env.get('J
 const envJevKey = ($: EngineInterface) => (askJevKey = askJevKey ?? $.env.get('TYPESAFE_API_KEY'))
 const envUserProfile = ($: EngineInterface) => (askUserProfile = askUserProfile ?? $.env.get('USERPROFILE'))
 const envHome = ($: EngineInterface) => (askHome = askHome ?? $.env.get('HOME'))
+const envDisableBetas = ($: EngineInterface) => (askDisableBetas = askDisableBetas ?? $.env.get('CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS'))
+const envBedrock = ($: EngineInterface) => (askBedrock = askBedrock ?? $.env.get('CLAUDE_CODE_USE_BEDROCK'))
+const envVertex = ($: EngineInterface) => (askVertex = askVertex ?? $.env.get('CLAUDE_CODE_USE_VERTEX'))
+
+const envOn = (value: string | undefined) => !['', '0', 'false'].includes(value?.trim().toLowerCase() ?? '')
+
+let cloudEffortSafe: Promise<boolean> | undefined
+async function supportsCloudEffort($: EngineInterface): Promise<boolean> {
+  try {
+    const { base, version } = await $.session.version()
+    const release = base ?? version
+    return /^\d+\.\d+\.\d+$/.test(release) && !isNewer('2.1.347', release)
+  } catch {
+    return false
+  }
+}
+
+async function shouldPause($: EngineInterface, id: string): Promise<boolean> {
+  if (!takesEffort(id)) return true
+  if (config.pauseUnsafe === 'off') return false
+  if (!cacheSafe(id) || envOn(await envDisableBetas($))) return true
+  const [bedrock, vertex] = await Promise.all([envBedrock($), envVertex($)])
+  if (!envOn(bedrock) && !envOn(vertex)) return false
+  return !(await (cloudEffortSafe ??= supportsCloudEffort($)))
+}
+
+function capAutoEffort(effort: Effort, id: string): Effort {
+  return config.pauseUnsafe === 'off' && !cacheSafe(id) ? bounded(effort, 'low', 'high') : effort
+}
 
 async function proofPath($: EngineInterface): Promise<string | undefined> {
   const named = await envLog($)
@@ -1796,6 +1846,7 @@ const SETTING_FIELDS = {
   bias: 'effortBias',
   floor: 'effortFloor',
   ceiling: 'effortCeiling',
+  pauseUnsafe: 'pauseUnsafe',
   handoffAfter: 'handoffAfter',
   handoffSkill: 'handoffSkill',
   hide: 'hide',
@@ -1827,6 +1878,7 @@ async function saveSetting($: EngineInterface, field: keyof typeof SETTING_FIELD
     effortBias: String(config.bias),
     effortFloor: config.floor,
     effortCeiling: config.ceiling,
+    pauseUnsafe: config.pauseUnsafe,
     handoffAfter: config.handoffAfter,
     handoffSkill: config.handoffSkill,
     hide: config.hide.join(','),
@@ -1842,6 +1894,7 @@ async function saveSetting($: EngineInterface, field: keyof typeof SETTING_FIELD
   }
   config = { ...readConfig(raw), typesafeKey: config.typesafeKey }
   applyTheme()
+  if (field === 'pauseUnsafe') await $.session.model().then(id => modelIs($, id)).catch(() => undefined)
   $.ui.invalidate('ui.render')
 }
 
@@ -2134,7 +2187,7 @@ async function choose($: EngineInterface, next: Pick | null) {
   const before = await read($, pick)
   await Promise.all([update($, pick, () => next), $.store.set('pick', next)])
   // A change Auto made is shown as "Low → High" for a moment, so the switch is seen.
-  if (next && next.by !== 'manual' && before && before.model !== 'haiku' && before.effort !== next.effort) {
+  if (next && next.by !== 'manual' && before && takesEffort((await read($, modelIdNow)) ?? '') && before.effort !== next.effort) {
     const change = { from: before.effort, to: next.effort }
     await update($, switched, () => change)
     $.clock.after(SWITCHED_MS, () => void update($, switched, () => null))
@@ -2206,7 +2259,7 @@ function kTokens(n: number): string {
 }
 
 async function snap($: EngineInterface) {
-  const [auto, autoModel, current, judging, wanted, shownByApp, modelNow, switchedNow, pausedNow, cacheNow, compacting] = await Promise.all([
+  const [auto, autoModel, current, judging, wanted, shownByApp, modelNow, switchedNow, pausedNow, cacheNow, compacting, id] = await Promise.all([
     read($, isAuto),
     read($, isAutoModel),
     read($, pick),
@@ -2218,8 +2271,10 @@ async function snap($: EngineInterface) {
     read($, paused),
     read($, cacheLeft),
     read($, isCompacting),
+    read($, modelIdNow),
   ])
-  return { auto, autoModel, current, judging, wanted, shownByApp, modelNow, switchedNow, pausedNow, cacheNow, compacting }
+  const supportsEffort = takesEffort(id ?? await $.session.model().catch(() => ''))
+  return { auto, autoModel, current, judging, wanted, shownByApp, modelNow, switchedNow, pausedNow, cacheNow, compacting, supportsEffort }
 }
 type Snap = Awaited<ReturnType<typeof snap>>
 
@@ -2228,8 +2283,8 @@ function hoverTips(v: Snap): { effort: string; cache: string } {
   const effortTip = !v.auto
     ? 'Auto is off: the effort stays as you set it. The power button turns Auto on.'
     : v.pausedNow
-      ? 'Auto waits on this model: an effort change would rewrite its prompt cache.'
-      : !effortOf(v, v.modelNow ?? 'sonnet')
+      ? 'Auto waits when it cannot safely change effort for this model and provider.'
+      : !effortOf(v)
         ? 'This model runs without an effort level, so Auto has nothing to set.'
       : [
           v.current ? `Auto picked ${EFFORT_LABELS[v.current.effort]}${v.current.by !== 'manual' ? ` (${v.current.by})` : ''}` : 'Auto picks the effort for each message',
@@ -2246,9 +2301,9 @@ function hoverTips(v: Snap): { effort: string; cache: string } {
   return { effort: effortTip, cache: cacheTip }
 }
 
-/** The effort to show: yours or the judge's, else what the app itself runs with; none on Haiku. */
-function effortOf(v: Snap, inUse: ModelKey): Effort | undefined {
-  if (inUse === 'haiku') return undefined
+/** The effort to show: yours or the judge's, else what the app itself runs with. */
+function effortOf(v: Snap): Effort | undefined {
+  if (!v.supportsEffort) return undefined
   if (v.current) return v.current.effort
   return EFFORTS.includes(v.shownByApp as Effort) ? (v.shownByApp as Effort) : undefined
 }
@@ -2509,7 +2564,7 @@ function binSvg(color: string): string {
 }
 const GITHUB_MARK = 'M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z'
 const GITHUB_MARK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path fill="#ffffff" d="${GITHUB_MARK}"/></svg>`
-const REPO_URL = 'https://github.com/HeyCubit/effortless'
+const REPO_URL = 'https://github.com/Ji-gam/effortless'
 // GitHub's own dark ground, and the width of the panel that carries the star link on the Updated card.
 const GITHUB_BLACK = '#000000'
 const STAR_PANEL = 32
@@ -2615,13 +2670,12 @@ function handoffCardTree($: EngineInterface, e: RenderInput<'AssistantMessage'> 
 /** Where the mod learns of a new version: the newest entry of public.json on main, written only by tools/publish.sh.
  * Releases between publishes (releases.json) reach the dev channel, never this card. */
 // The API, not raw.githubusercontent.com: the raw file sits behind a cache that lagged two releases behind.
-const RELEASES_URL = 'https://api.github.com/repos/HeyCubit/effortless/contents/public.json?ref=main'
-const WHATS_NEW_URL = 'https://heycubit.github.io/effortless/whats-new/'
+const RELEASES_URL = 'https://api.github.com/repos/Ji-gam/effortless/contents/public.json?ref=main'
+const WHATS_NEW_URL = REPO_URL
 /** The site, the link Share copies for a friend. */
-const SITE_URL = 'https://heycubit.github.io/effortless/'
-/** Where a bug is reported: a page on the site that opens a prefilled GitHub issue. */
-const REPORT_BUG_URL = 'https://heycubit.github.io/effortless/report/'
-/** This install's version, read from its plugin.json at session start: the report page fills it in. */
+const SITE_URL = REPO_URL
+const REPORT_BUG_URL = REPO_URL
+/** This install's version, shown in Settings. */
 let ownVersion = ''
 /** How often a session looks for a new version, and how long ✕ on the offer keeps it away. */
 const UPDATE_CHECK_MS = 6 * 3600_000
@@ -2663,16 +2717,16 @@ async function installedVersion($: EngineInterface): Promise<string | undefined>
 /** Looks for a newer version and offers it, unless ✕ put that version away less than UPDATE_SNOOZE_MS ago. */
 // What the last check found, for /effortless update to say (installed, git, web, marketplace).
 let lastUpdateCheck = 'not checked yet'
-/** public.json as it is on stable, read with git: a depth-1 fetch without file contents into a small repo of its own, then
+/** public.json as it is on main, read with git: a depth-1 fetch without file contents into a small repo of its own, then
  * the one file. Git has no cache in the way, unlike the host's web fetch, and works on the dev channel too. */
 async function latestFromGit($: EngineInterface): Promise<{ version: string; note: string } | undefined> {
-  const dir = `${$.plugin.root.replace(/[\\/]cache[\\/].*$/, '')}/data/effortless-release-check`
+  const dir = `${$.plugin.root.replace(/[\\/]cache[\\/].*$/, '')}/data/effortless-jigam-release-check`
   const git = (...args: string[]) => $.process.run(['git', '-C', dir, ...args], { timeoutMs: 60_000 })
   if ((await git('rev-parse', '--git-dir').catch(() => null))?.exitCode !== 0) {
     await $.process.run(['git', 'init', '-q', dir], { timeoutMs: 30_000 })
-    await git('remote', 'add', 'origin', 'https://github.com/HeyCubit/effortless.git')
+    await git('remote', 'add', 'origin', `${REPO_URL}.git`)
   }
-  const fetched = await git('fetch', '-q', '--depth', '1', '--filter=blob:none', 'origin', 'stable')
+  const fetched = await git('fetch', '-q', '--depth', '1', '--filter=blob:none', 'origin', 'main')
   if (fetched.exitCode !== 0) return undefined
   const shown = await git('show', 'FETCH_HEAD:public.json')
   return shown.exitCode === 0 ? latestRelease(shown.stdout) : undefined
@@ -2685,13 +2739,13 @@ async function latestAvailable($: EngineInterface): Promise<{ latest?: { version
   const res = await $.http.fetch(`${RELEASES_URL}&t=${Date.now()}`, { headers: { accept: 'application/vnd.github.raw', 'user-agent': 'effortless' } }).catch((error: unknown) => ({ ok: false, status: 0, text: String(error) }))
   const fromWeb = res.ok ? latestRelease(res.text) : undefined
   const web = res.ok ? (fromWeb ? `web ${fromWeb.version}` : 'web: unreadable') : `web refused (${res.status || res.text.slice(0, 80)})`
-  const marketplace = `${$.plugin.root.replace(/[\\/]cache[\\/].*$/, '')}/marketplaces/effortless/public.json`
+  const marketplace = `${$.plugin.root.replace(/[\\/]cache[\\/].*$/, '')}/marketplaces/${marketplaceName($.plugin.root)}/public.json`
   const readLocal = async () => {
     const text = await $.fs.read(marketplace).catch(() => '')
     return latestRelease(typeof text === 'string' ? text : '')
   }
   // Always refreshed: the host's web fetch can answer from its own cache, git does not.
-  await runClaude($, ['plugin', 'marketplace', 'update', 'effortless'], { timeoutMs: 120_000, env: GITHUB_OVER_HTTPS }).catch(() => null)
+  await runClaude($, ['plugin', 'marketplace', 'update', marketplaceName($.plugin.root)], { timeoutMs: 120_000, env: GITHUB_OVER_HTTPS }).catch(() => null)
   const local = await readLocal()
   const best = fromWeb && (!local || !isNewer(local.version, fromWeb.version)) ? fromWeb : local
   return { latest: best, how: `git failed; ${web}; marketplace ${local?.version ?? 'unreadable'}` }
@@ -2794,7 +2848,7 @@ async function checkUpdateNow($: EngineInterface) {
 }
 // The repo is public, so HTTPS needs no key (only this repo's address is rewritten). Without it, git reaches GitHub
 // over SSH and fails for anyone with no SSH key there ("make sure you have the correct access rights").
-const GITHUB_OVER_HTTPS = { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'url.https://github.com/HeyCubit/.insteadOf', GIT_CONFIG_VALUE_0: 'git@github.com:HeyCubit/' }
+const GITHUB_OVER_HTTPS = { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'url.https://github.com/Ji-gam/.insteadOf', GIT_CONFIG_VALUE_0: 'git@github.com:Ji-gam/' }
 /** The line of a failed `claude plugin` run that says what went wrong: git's own `fatal:`/`error:` line, else the
  * CLI's ✘ line, else the last line. The last line alone was often the tail of a wrapped sentence. */
 export function updateFailure(output: string): string {
@@ -2844,8 +2898,7 @@ async function runUpdate($: EngineInterface, card: UpdateCard) {
     if (r.exitCode !== 0) throw new Error(updateFailure(r.stderr || r.stdout) || `claude ${args.join(' ')} failed`)
   }
   try {
-    // This install's own marketplace: effortless for users, effortless-dev on the dev channel.
-    await step(['plugin', 'marketplace', 'update', pluginId($).split('@')[1]])
+    await step(['plugin', 'marketplace', 'update', marketplaceName($.plugin.root)])
     await step(['plugin', 'update', pluginId($)])
   } catch (error) {
     const message = String(error instanceof Error ? error.message : error)
@@ -3141,9 +3194,10 @@ const AUTO_GLOW_H = 37
 /** The cold band's rim: the Auto glow's light in ice, breathing slowly for as long as the band shows, so a cold chat
  * looks alive rather than parked. Placed by the clock (inPhase), so a redraw picks up where the breath was. */
 const COLD_GLOW_MS = 4200
-/** This install's id: effortless@effortless for users, effortless@effortless-dev on the dev channel. Read off the
+/** This install's id: effortless@effortless-jigam for users, effortless@effortless-dev on the dev channel. Read off the
  * cache path (…/plugins/cache/<marketplace>/effortless/<version>). */
-const pluginId = ($: EngineInterface) => `effortless@${$.plugin.root.match(/cache[\\/]([^\\/]+)[\\/]/)?.[1] ?? 'effortless'}`
+export const marketplaceName = (root: string) => root.match(/(?:^|[\\/])cache[\\/]([^\\/]+)[\\/]/)?.[1] ?? 'effortless-jigam'
+const pluginId = ($: EngineInterface) => `effortless@${marketplaceName($.plugin.root)}`
 
 /** The rim in the brand's violet while the judge decides: it lights up and stays at full while it thinks, then fades from
  * full once the verdict is in. Two images, each placed by the clock on every draw (inPhase): the app swaps the whole
@@ -3257,7 +3311,7 @@ async function dashboardBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) 
     autoOnAt = nowMs
   }
   autoSeen = v.auto
-  const effortNow = effortOf(v, v.modelNow ?? (await sessionModel($)))
+  const effortNow = effortOf(v)
   const by = v.current?.by
   const reason = v.current
     ? `${by === 'manual' || by === 'named' ? 'You' : by === 'jev' ? 'Jev' : 'Haiku'}: ${v.current.why}`
@@ -3498,7 +3552,7 @@ async function effortRows($: EngineInterface, e: RenderInput<'AbovePrompt'>, opt
   const v = await snap($)
   const { auto, autoModel, current, judging, wanted, shownByApp } = v
   const inUse = v.modelNow ?? (await sessionModel($))
-  const effortNow = effortOf(v, inUse)
+  const effortNow = effortOf(v)
   // The model row is paused: effort first. EFFORTLESS_MODEL_UI=1 brings it back.
   const showModel = (await envModelUi($)) === '1'
 
@@ -3537,7 +3591,7 @@ async function effortRows($: EngineInterface, e: RenderInput<'AbovePrompt'>, opt
   ) : null
   if (e.surface !== 'terminal') return { question, rows: null }
 
-  const notAligned = current && inUse !== 'haiku' && shownByApp && shownByApp !== current.effort
+  const notAligned = current && v.supportsEffort && shownByApp && shownByApp !== current.effort
   const note = judging
     ? 'Deciding…'
     : notAligned
@@ -3570,7 +3624,7 @@ async function effortRows($: EngineInterface, e: RenderInput<'AbovePrompt'>, opt
     <Box flexDirection="column">
       {question}
       {showModel ? modelRow : null}
-      <Box flexDirection="row" gap={1} alignItems="center">
+      {v.supportsEffort ? <Box flexDirection="row" gap={1} alignItems="center">
         {/* The word never breaks: the note at the end gives way first. */}
         <Box flexShrink={0}>
           <Text dimColor>Effort</Text>
@@ -3597,7 +3651,7 @@ async function effortRows($: EngineInterface, e: RenderInput<'AbovePrompt'>, opt
             {note}
           </Text>
         </Box>
-      </Box>
+      </Box> : null}
     </Box>
   )
   return { question, rows }
@@ -3835,7 +3889,7 @@ export const register: Register = (on, options) => {
     // The command file lists /effortless before the session starts; registering it here makes plain /effortless the
     // mod's own command afterwards, instead of the file run as a skill.
     void $.command.register({ name: 'effortless', description: 'effortless: settings, debug, handoff, setup, bench, auto, stats.' }).catch(() => undefined)
-    void $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`).then(t => { ownVersion = String(JSON.parse(String(t)).version ?? '') }).catch(() => undefined)
+    void installedVersion($).then(version => { ownVersion = version ?? ownVersion })
     void afterLoad($).catch(() => undefined)
     void drainSetupSave($).catch(() => undefined)
     startTimers($, 'start')
@@ -4061,10 +4115,11 @@ Saved to ${out}.md and .json` }
     const slash = e.text.trim().startsWith('/')
     const skill = slash && byPerson ? await typedSkill($, e.text) : undefined
     if (!byPerson || (slash && !skill) || (!wantsEffort && !wantsModel)) return next(e)
-    // On a model where an effort change rewrites the cache, Auto waits instead of judging.
     const modelId = await $.session.model()
-    await modelIs($, modelId)
-    if (!cacheSafe(modelId) && keyOf(modelId) !== 'haiku') return next(e)
+    if (await modelIs($, modelId)) {
+      routed = null
+      return next(e)
+    }
     // "go", "ok", "yes" between two steps of work keep the effort Auto already chose; no judge is asked.
     const before = await read($, pick)
     // A message with an image is never a bare follow-up: "fix this" plus a screenshot is new work.
@@ -4091,7 +4146,7 @@ Saved to ${out}.md and .json` }
         await choose($, applied)
       }
       if (!midTurn && routed) routed = null
-      await countPrompt($, inUse !== 'haiku' ? named : undefined, 'named', 0, 0)
+      await countPrompt($, named, 'named', 0, 0)
       void proof($, `named level ${named} in "${e.text.slice(0, 50)}": no judge`)
       $.ui.invalidate('ui.render')
       return next(e)
@@ -4115,7 +4170,7 @@ Saved to ${out}.md and .json` }
       })
       await endJudgeGlow($, 'verdict')
       const ms = Date.now() - startedAt
-      await countPrompt($, wantsEffort && inUse !== 'haiku' ? verdict?.effort : undefined, verdict?.by, ms, judgeTokens)
+      await countPrompt($, wantsEffort && verdict ? capAutoEffort(verdict.effort, modelId) : undefined, verdict?.by, ms, judgeTokens)
       void proof(
         $,
         verdict
@@ -4129,8 +4184,9 @@ Saved to ${out}.md and .json` }
         if (wantsEffort) {
           const saving = (await read($, saveUntil)) !== null
           const leaned = bounded(tipped(verdict.effort, verdict.sure, config.bias), config.floor, config.ceiling)
-          const effort = capped(leaned, saving)
-          const why = effort !== leaned ? 'save mode' : leaned !== verdict.effort ? 'your settings' : verdict.why
+          const savedEffort = capped(leaned, saving)
+          const effort = capAutoEffort(savedEffort, modelId)
+          const why = effort !== savedEffort ? 'model effort limit' : savedEffort !== leaned ? 'save mode' : leaned !== verdict.effort ? 'your settings' : verdict.why
           const applied: Pick = { ...verdict, model: inUse, effort, why }
           // Mid-turn, a lower verdict would cut the running task's effort for its remaining steps: it waits for the
           // turn to end (the queued message may run as a turn of its own). A higher one helps the task, so it applies.
@@ -4207,7 +4263,8 @@ Saved to ${out}.md and .json` }
       return answer
     }
     if (e.agentId === undefined) await setTurnBusy($, true)
-    if (e.agentId === undefined) await modelIs($, e.model)
+    const pause = e.agentId === undefined ? await modelIs($, e.model) : await shouldPause($, e.model)
+    if (pause) return yield* send(e)
     if (e.agentId === undefined && typeof e.effort === 'string') {
       const seen = e.effort
       const isFirst = engineEffort === undefined
@@ -4238,10 +4295,11 @@ Saved to ${out}.md and .json` }
       if (picked && picked.by !== 'manual' && result.usage) await tally($, picked.effort, result.usage)
       return result
     }
-    // A helper the judge picked an effort for at its spawn runs every request at it. Haiku takes no effort.
-    if (e.agentId !== undefined && config.helpers === 'on' && typeof e.effort === 'string' && keyOf(e.model) !== 'haiku') {
-      const effort = await helperEffortOf($, e.agentId)
-      if (effort) {
+    // A helper the judge picked an effort for at its spawn runs every request at it.
+    if (e.agentId !== undefined && config.helpers === 'on') {
+      const picked = await helperEffortOf($, e.agentId)
+      if (picked) {
+        const effort = capAutoEffort(picked, e.model)
         if (e.index === 0) void proof($, `helper ${e.agentId} request 0 (${e.model}): effort ${e.effort} -> ${effort}`)
         const result = yield* send({ ...e, effort })
         if (result.usage) await helperTally($, result.usage).catch(() => undefined)
@@ -4249,8 +4307,8 @@ Saved to ${out}.md and .json` }
       }
     }
     const p = await read($, pick)
-    // Haiku takes no effort: decided by the model this request names, never by a stored pick.
-    if (!p || keyOf(e.model) === 'haiku' || !cacheSafe(e.model)) return yield* send(e)
+    if (!p) return yield* send(e)
+    const pickedEffort = p.by === 'manual' || p.by === 'named' ? p.effort : capAutoEffort(p.effort, e.model)
     // Auto off: the app's own effort goes out. A pick the judge made while Auto was on is not the person's choice, and
     // with the app already on the effort they want, the mod would never see a change to give way to.
     if (p.by !== 'manual' && !(await read($, isAuto))) return yield* send(e)
@@ -4260,18 +4318,18 @@ Saved to ${out}.md and .json` }
     if (e.agentId !== undefined) {
       if (p.by === 'manual') return yield* send(e)
       const floor = helperFloor(config.floor, config.ceiling)
-      const effort = EFFORTS.indexOf(p.effort) < EFFORTS.indexOf(floor) ? floor : p.effort
+      const effort = capAutoEffort(EFFORTS.indexOf(pickedEffort) < EFFORTS.indexOf(floor) ? floor : pickedEffort, e.model)
       if (e.index === 0) void proof($, `subagent ${e.agentId} (${e.model}): effort ${e.effort ?? 'none'} -> ${effort}, the turn's`)
       return yield* send({ ...e, effort })
     }
-    if (e.agentId === undefined) void proof($, `request ${e.index} (${e.model}): effort ${e.effort ?? 'none'} -> ${p.effort}`)
-    const result = yield* send({ ...e, effort: p.effort })
+    if (e.agentId === undefined) void proof($, `request ${e.index} (${e.model}): effort ${e.effort ?? 'none'} -> ${pickedEffort}`)
+    const result = yield* send({ ...e, effort: pickedEffort })
     // Only requests Auto steered count.
     if (e.agentId === undefined && p.by !== 'manual' && result.usage) {
-      await tally($, p.effort, result.usage)
+      await tally($, pickedEffort, result.usage)
       void proof(
         $,
-        `response ${e.index} at ${p.effort}: ${result.usage.output_tokens} out, ${result.usage.cache_read_input_tokens ?? 0} cache read, ${result.usage.cache_creation_input_tokens ?? 0} cache write`,
+        `response ${e.index} at ${pickedEffort}: ${result.usage.output_tokens} out, ${result.usage.cache_read_input_tokens ?? 0} cache read, ${result.usage.cache_creation_input_tokens ?? 0} cache write`,
       )
     }
     return result
@@ -4288,7 +4346,7 @@ Saved to ${out}.md and .json` }
     const v = await snap($)
     const handoffNow = (await read($, handoffStage)) !== null
     const needsSetup = await read($, setupPending)
-    const effortNow = effortOf(v, v.modelNow ?? 'sonnet')
+    const effortNow = effortOf(v)
     // Save mode paints the level in the running-hot band's ember until the limit resets.
     const saving = (await read($, saveUntil)) !== null
     const label = v.judging
@@ -4304,7 +4362,6 @@ Saved to ${out}.md and .json` }
         {/* Hovering the level puts a box behind it, like the app's own effort pill. The spaces are its padding:
             Text has no padding of its own. */}
         {v.auto && v.pausedNow ? (
-          // Fable and older models: an effort change rewrites the cache there, so Auto waits.
           <Text dimColor hover={{ scope: 'effort', backgroundColor: HOVER_BOX }}>
             {' Paused '}
           </Text>
@@ -4387,24 +4444,21 @@ Saved to ${out}.md and .json` }
     const waiting = helper ? { description: e.description, type: e.subagentType, parentId: e.parentAgentId, effort: helper.effort } : null
     if (waiting) helperWaiting = [...helperWaiting, waiting].slice(-20)
     const result = await next(e)
-    if (waiting) {
-      helperWaiting = helperWaiting.filter(w => w !== waiting)
-      if ('agentId' in result && result.agentId && !helperPicks.has(result.agentId)) helperPicks.set(result.agentId, waiting.effort)
-      if ('agentId' in result && result.agentId) {
-        await update($, saved, old => {
-          const t = asSpent(old)
-          return { ...t, helpers: { ...t.helpers, runs: { ...t.helpers.runs, [waiting.effort]: (t.helpers.runs[waiting.effort] ?? 0) + 1 } } }
-        }).catch(() => undefined)
-        void proof($, `helper ${e.subagentType} "${e.description}": ${waiting.effort} (${helper?.why})`)
-      }
-    }
+    if (waiting) helperWaiting = helperWaiting.filter(w => w !== waiting)
     if (e.isTeammate || e.workflow || !('agentId' in result) || !result.agentId) return result
     const id = result.agentId
     const now = await $.clock.now()
     const rec: AgentRec = { id, type: e.fork ? 'fork' : e.subagentType, task: e.description, state: 'running', startedAt: now, model: result.model }
-    if (helper) {
-      rec.effort = EFFORT_LABELS[helper.effort]
+    if (helper && result.model && !(await shouldPause($, result.model))) {
+      const effort = capAutoEffort(helper.effort, result.model)
+      helperPicks.set(id, effort)
+      rec.effort = EFFORT_LABELS[effort]
       rec.why = helper.why
+      await update($, saved, old => {
+        const t = asSpent(old)
+        return { ...t, helpers: { ...t.helpers, runs: { ...t.helpers.runs, [effort]: (t.helpers.runs[effort] ?? 0) + 1 } } }
+      }).catch(() => undefined)
+      void proof($, `helper ${e.subagentType} "${e.description}": ${effort} (${helper.why})`)
     }
     if (e.parentAgentId) rec.parentId = e.parentAgentId
     await update($, agentsState, list => [...list.filter(a => a.id !== id), rec].slice(-40))
@@ -4468,12 +4522,12 @@ Saved to ${out}.md and .json` }
     if (config.hide.includes('line')) return next(e)
     const { Box, Text } = themedEls($.ui.resolve(e))
     const v = await snap($)
-    const effortNow = effortOf(v, v.modelNow ?? 'sonnet')
+    const effortNow = effortOf(v)
     const took = Math.max(1, Math.round(e.props.durationMs / 1000))
     return (
       <Box key="turn-line" flexDirection="row" gap={1}>
         <Text dimColor>{`${e.props.word} ${took < 60 ? `${took}s` : `${Math.floor(took / 60)}m ${took % 60}s`}`}</Text>
-        <Text color={ACCENT}>{`✦ ${effortNow ? EFFORT_LABELS[effortNow] : 'Auto'}`}</Text>
+        {v.supportsEffort ? <Text color={ACCENT}>{`✦ ${effortNow ? EFFORT_LABELS[effortNow] : 'Auto'}`}</Text> : null}
         {v.cacheNow === null ? null : (
           <Text dimColor={cacheColor(v.cacheNow) === undefined} color={cacheColor(v.cacheNow)}>{`· ${v.cacheNow <= 0 ? 'cache cold' : `cache ${cacheLabel(v.cacheNow)}`}`}</Text>
         )}
@@ -4552,6 +4606,7 @@ Saved to ${out}.md and .json` }
         bias: draft.bias !== undefined ? Number(draft.bias) : config.bias,
         floor: (draft.floor ?? config.floor) as Effort,
         ceiling: (draft.ceiling ?? config.ceiling) as Effort,
+        pauseUnsafe: draft.pauseUnsafe ?? config.pauseUnsafe,
         judge: (draft.judge ?? config.judge) as JudgeConfig['judge'],
         handoffAfter: draft.handoffAfter ?? config.handoffAfter,
         handoffSkill: draft.handoffSkill ?? config.handoffSkill,
@@ -4660,7 +4715,6 @@ Saved to ${out}.md and .json` }
       const headRow = (kids: unknown[]) => term
         ? <Box key="settings-head" flexDirection="row" flexWrap="wrap" justifyContent="space-between" columnGap={2}>{kids}</Box>
         : kids
-      const bugUrl = ownVersion ? `${REPORT_BUG_URL}?effortless=${encodeURIComponent(ownVersion)}` : REPORT_BUG_URL
       return (
         // The dashboard's look: the neutral band and its quiet edge, purple only on the star, no art behind the rows (it
         // made them busy). The entrance
@@ -4719,11 +4773,11 @@ Saved to ${out}.md and .json` }
             {/* A terminal without link support prints the whole address after the label, so there it copies instead. */}
             {term ? (
               <Button key="settings-bug" plain dimColor label="Report a bug" onPress={async () => {
-                const r = await $.ui.copy({ text: bugUrl, surface: e.surface }).catch(() => ({ isCopied: false as const }))
-                $.ui.toast(r.isCopied ? `Bug report link copied: ${bugUrl}` : `effortless: report a bug at ${bugUrl}`)
+                const r = await $.ui.copy({ text: REPORT_BUG_URL, surface: e.surface }).catch(() => ({ isCopied: false as const }))
+                $.ui.toast(r.isCopied ? `Bug report link copied: ${REPORT_BUG_URL}` : `effortless: report a bug at ${REPORT_BUG_URL}`)
               }} />
             ) : (
-              <Text color="#9a9aa3"><Link href={bugUrl} label="Report a bug" /></Text>
+              <Text color="#9a9aa3"><Link href={REPORT_BUG_URL} label="Report a bug" /></Text>
             )}
             {/* Grey and inert until something changed: there is nothing to save. */}
             {dirty ? (
@@ -4842,6 +4896,8 @@ Saved to ${out}.md and .json` }
               <Text dimColor wrap="wrap">{c.about}</Text>
             </Box>
           )).concat([
+            pick({ key: "settings-pause-unsafe", label: "Pause unsafe Auto", value: shown.pauseUnsafe, options: [{ value: 'on', label: 'On' }, { value: 'off', label: 'Off' }], onSelect: set('pauseUnsafe') }),
+            <Text key="pause-unsafe-about" dimColor wrap="wrap">Off enables Auto on effort-capable models. Every effort change may reread the entire chat and cost more.</Text>,
             // Which model writes a compaction's summary: a model choice, so it sits with the others.
             pick({ key: "settings-compact-with", label: "Compact with", value: shown.compactWith, options: [{ value: 'haiku', label: 'Haiku 5.5' }, { value: 'session', label: "Chat's model" }], onSelect: set('compactWith') }),
           ])) : card === 'handoff' ? (bare ? [] : [

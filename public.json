@@ -1,5 +1,16 @@
 [
   {
+    "version": "1.73.0",
+    "date": "2026-12-26",
+    "note": "Auto effort on more Claude models, including Haiku 5.5",
+    "detail": [
+      "Cache-safe Auto effort supports Fable 5.1+, Opus 5.5+, Sonnet 5.5+, and Haiku 5.5+.",
+      "Pause unsafe Auto is on by default. Turning it off enables effort on older supported models and caps automatic picks at high when the model cannot preserve the cache.",
+      "The Ji-gam fork uses its own marketplace and update source."
+    ],
+    "public": true
+  },
+  {
     "version": "1.72.0",
     "date": "2026-10-23",
     "note": "The cold-chat band fits the app's new frame, and waits for 400k tokens",

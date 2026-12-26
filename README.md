@@ -1,3 +1,5 @@
+This is a fork of [HeyCubit/effortless](https://github.com/HeyCubit/effortless).
+
 <h3 align="center">Two mods for Claude Code, by HeyCubit</h3>
 
 <table>
@@ -55,23 +57,23 @@ Two ways. Both take a minute and need no terminal.
 **1. Ask Claude** (easiest). Paste this into Claude Code and press Enter:
 
 ```text
-Install the effortless plugin for me: run `claude plugin marketplace add HeyCubit/effortless` and then `claude plugin install effortless@effortless`. When both succeed, tell me to run /reload-plugins.
+Install the effortless plugin for me: run `claude plugin marketplace add Ji-gam/effortless` and then `claude plugin install effortless@effortless-jigam`. When both succeed, tell me to run /reload-plugins.
 ```
 
 **2. Commands.** Type these two lines in Claude Code's chat box:
 
 ```text
-/plugin marketplace add HeyCubit/effortless
+/plugin marketplace add Ji-gam/effortless
 ```
 
 ```text
-/plugin install effortless@effortless
+/plugin install effortless@effortless-jigam
 ```
 
 Or in a terminal, in one line:
 
 ```bash
-claude plugin marketplace add HeyCubit/effortless; claude plugin install effortless@effortless
+claude plugin marketplace add Ji-gam/effortless; claude plugin install effortless@effortless-jigam
 ```
 
 Then run `/reload-plugins` (or restart Claude Code). A short setup opens above the prompt: keep **Haiku** alone (one click,
@@ -198,7 +200,9 @@ What this does and does not show:
 
 ## Models
 
-Effort only changes on Opus 5.5 and Sonnet 5.5. On Fable 5.1 and older models a change of effort between requests rewrote most of the prompt cache, which costs more than it saves, so Auto pauses there and the footer says `Paused`. Haiku takes no effort setting.
+Auto changes effort without rewriting the prompt cache on Fable 5.1+, Opus 5.5+, Sonnet 5.5+, and Haiku 5.5+. Auto pauses when experimental betas are disabled or when it cannot verify Claude Code 2.1.347 or newer on Bedrock or Vertex.
+
+Turn **Pause unsafe Auto** off to use Auto on any model that accepts effort (Fable 5+, Opus 4.5+, Sonnet 4.6+, and Haiku 5.5+). On models that cannot preserve the cache, Auto picks at most `high`, and each effort change may reread the entire chat and increase costs. Models without effort support, such as Haiku 4.5, have no effort setting from effortless.
 
 ## Split view
 

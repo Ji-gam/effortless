@@ -44,6 +44,7 @@ export type SettingsDraft = {
   bias?: string
   floor?: string
   ceiling?: string
+  pauseUnsafe?: string
   judge?: string
   handoffAfter?: string
   handoffSkill?: string
@@ -139,7 +140,8 @@ declare module 'claude-code' {
       switched: { from: Effort; to: Effort } | null
       /** What the prompts Auto steered cost this session, measured (see Spent). */
       saved: Spent
-      /** The session runs a model where an effort change rewrites the prompt cache: Auto waits. */
+      modelIdNow: string | null
+      /** The safety checks pause Auto for the session model. */
       paused: boolean
       /** Whole minutes the prompt cache stays warm: null before the first response, 0 once cold. */
       cacheLeft: number | null
@@ -187,6 +189,8 @@ declare module 'claude-code' {
       lastTurn: { cost: number; ms: number } | null
       /** The handoff card under the newest reply, from the start of a handoff until the reply after it lands. */
       handoffCard: { kind: 'writing' | 'done' | 'copied'; full: boolean; at: number; seen: boolean } | null
+      /** The current status of the Settings update check. */
+      updateCheck: string
       /** A new version above the prompt: offered, updating, updated or failed, or null. */
       updateCard: { stage: 'offer' | 'updating' | 'done' | 'failed'; version: string; note: string; at: number; detail?: string } | null
       /** The setup guide's step, or null when it is closed. */
